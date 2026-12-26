@@ -1,35 +1,42 @@
+import { type Ref } from 'react';
 import {
   ActivityIndicator,
-  Pressable,
   StyleSheet,
   type PressableProps,
+  type StyleProp,
+  type View,
   type ViewStyle,
 } from 'react-native';
 
 import { useTheme } from '@/theme';
-import { ThemedText } from './ThemedText';
+import { FocusablePressable } from './FocusablePressable';
+import { ThemedText, type TextTone } from './ThemedText';
 
 type Variant = 'primary' | 'accent' | 'outline' | 'ghost';
 
 export interface ButtonProps extends Omit<PressableProps, 'style'> {
+  ref?: Ref<View>;
   title: string;
   variant?: Variant;
   loading?: boolean;
   fullWidth?: boolean;
-  style?: ViewStyle;
+  style?: StyleProp<ViewStyle>;
 }
 
 export function Button({
+  ref,
   title,
   variant = 'primary',
   loading = false,
   fullWidth = true,
   disabled,
+  accessibilityLabel,
+  accessibilityState,
   style,
   ...rest
 }: ButtonProps) {
   const theme = useTheme();
-  const isDisabled = disabled || loading;
+  const isDisabled = Boolean(disabled || loading);
 
   const base: ViewStyle = {
     borderRadius: theme.radii.md,
@@ -49,13 +56,37 @@ export function Button({
     ghost: { backgroundColor: 'transparent' },
   };
 
-  const tone =
-    variant === 'outline' || variant === 'ghost' ? 'primary' : 'inverse';
+  const tone: TextTone =
+    variant === 'accent'
+      ? 'onAccent'
+      : variant === 'primary'
+        ? 'inverse'
+        : 'primary';
+
+  const indicatorColor =
+    variant === 'accent'
+      ? theme.colors.onAccent
+      : variant === 'primary'
+        ? theme.colors.onPrimary
+        : theme.colors.textPrimary;
+
+  const resolvedLabel = accessibilityLabel ?? title;
 
   return (
-    <Pressable
+    <FocusablePressable
+      ref={ref}
+      role="button"
       accessibilityRole="button"
+      accessibilityLabel={resolvedLabel}
+      aria-label={resolvedLabel}
       disabled={isDisabled}
+      aria-disabled={isDisabled}
+      aria-busy={Boolean(loading)}
+      accessibilityState={{
+        ...accessibilityState,
+        disabled: isDisabled,
+        busy: Boolean(loading),
+      }}
       style={({ pressed }) => [
         base,
         byVariant[variant],
@@ -66,13 +97,13 @@ export function Button({
       {...rest}
     >
       {loading ? (
-        <ActivityIndicator color={tone === 'inverse' ? '#FFFFFF' : theme.colors.primary} />
+        <ActivityIndicator color={indicatorColor} accessibilityLabel={`${resolvedLabel}, loading`} />
       ) : (
         <ThemedText variant="label" tone={tone} weight="semibold">
           {title}
         </ThemedText>
       )}
-    </Pressable>
+    </FocusablePressable>
   );
 }
 

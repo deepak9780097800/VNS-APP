@@ -10,3 +10,10 @@ export const queryClient = new QueryClient({
     },
   },
 });
+
+export {
+  detailQueryKey,
+  findCachedNumber,
+  seedNumberDetailCache,
+  type CachedNumberMatch,
+} from './numberCache';

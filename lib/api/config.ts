@@ -16,4 +16,7 @@ export const API_BASE_URL =
 export const IMAGES_BASE_URL =
   process.env.EXPO_PUBLIC_IMAGES_BASE_URL ?? 'https://d3re4dy3egxmsz.cloudfront.net';
 
-export const USE_MOCKS = process.env.EXPO_PUBLIC_USE_MOCKS === 'true';
+export const USE_MOCKS =
+  typeof __DEV__ !== 'undefined' &&
+  __DEV__ &&
+  process.env.EXPO_PUBLIC_USE_MOCKS === 'true';

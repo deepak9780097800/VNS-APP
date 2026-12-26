@@ -1,81 +1,90 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { StyleSheet, View } from 'react-native';
 
-import { Button, Card, Screen, ThemedText } from '@/components/ui';
-import {
-  discountPercent,
-  formatINR,
-  hasDiscount,
-  parsePrice,
-  patternTags,
-  sellerTier,
-} from '@/lib/api/format';
+import { Button, Card, Screen, StatusBanner, ThemedText } from '@/components/ui';
+import { getNumberDisplay } from '@/lib/api/format';
 import { getNumber } from '@/lib/api/numbers';
 import { analyze } from '@/lib/numerology/engine';
+import { detailQueryKey, findCachedNumber } from '@/lib/query';
 import { useTheme } from '@/theme';
 
 export default function NumberDetailScreen() {
   const theme = useTheme();
+  const queryClient = useQueryClient();
   const { id } = useLocalSearchParams<{ id: string }>();
+  const normalizedId = id ? String(id) : '';
 
-  const { data, isLoading, isError } = useQuery({
-    queryKey: ['numbers', 'detail', id],
-    queryFn: () => getNumber(String(id)),
-    enabled: !!id,
+  const { data, isLoading, isError, refetch } = useQuery({
+    queryKey: detailQueryKey(normalizedId),
+    queryFn: ({ signal }) => getNumber(normalizedId, signal),
+    enabled: normalizedId.length > 0,
+    initialData: () =>
+      normalizedId ? findCachedNumber(queryClient, normalizedId)?.data : undefined,
+    initialDataUpdatedAt: () =>
+      normalizedId ? findCachedNumber(queryClient, normalizedId)?.updatedAt : undefined,
   });
 
+  const display = data ? getNumberDisplay(data) : null;
   const numerology = data ? analyze(data.number) : null;
-  const gstPrice = data ? parsePrice(data.price_with_gst) || parsePrice(data.unit_price) : 0;
-  const basePrice = data ? parsePrice(data.unit_price) : 0;
-  const gst = data ? parsePrice(data.gst_price) : 0;
-  const isPremium = data ? sellerTier(data) === 'premium' : false;
-  const tags = data ? patternTags(data) : [];
-  const showDiscount = data ? hasDiscount(data) : false;
+  const pageTitle = display ? `${display.title} | VNS` : 'Number details | VNS';
 
   return (
-    <Screen>
+    <Screen title={pageTitle}>
       <Stack.Screen options={{ title: 'Number details' }} />
 
       {isLoading ? (
-        <ThemedText tone="secondary">Loading…</ThemedText>
-      ) : isError || !data ? (
-        <ThemedText tone="danger">Could not load this number.</ThemedText>
+        <StatusBanner mode="status" loading message="Loading number details…" />
+      ) : isError || !data || !display ? (
+        <StatusBanner
+          mode="alert"
+          message="Could not load this number."
+          onRetry={() => {
+            void refetch();
+          }}
+        />
       ) : (
         <>
           <Card style={styles.section}>
-            <ThemedText variant="display" tone="primary" style={styles.number}>
-              {data.productname?.trim() || data.number}
+            <ThemedText variant="display" tone="primary" headingLevel={2} style={styles.number}>
+              {display.title}
             </ThemedText>
-            <ThemedText tone="secondary">{isPremium ? '★ Premium' : 'Basic'}</ThemedText>
+            <ThemedText tone="secondary">{display.isPremium ? '★ Premium' : 'Basic'}</ThemedText>
 
             <View style={styles.priceRow}>
               <ThemedText variant="title" tone="accent" weight="bold">
-                {formatINR(gstPrice)}
+                {display.formattedGstPrice}
               </ThemedText>
-              {showDiscount ? (
+              {display.showDiscount ? (
                 <>
-                  <ThemedText tone="secondary" style={styles.mrp}>
-                    {formatINR(parsePrice(data.compare_at_price))}
+                  <ThemedText
+                    tone="secondary"
+                    style={styles.mrp}
+                    accessibilityLabel={`Original price ${display.formattedCompareAtPrice}`}
+                  >
+                    Was {display.formattedCompareAtPrice}
                   </ThemedText>
-                  {discountPercent(data) > 0 ? (
+                  {display.discountPercent > 0 ? (
                     <ThemedText tone="success" variant="label" weight="semibold">
-                      {discountPercent(data)}% off
+                      {display.discountPercent}% off
                     </ThemedText>
                   ) : null}
                 </>
               ) : null}
             </View>
             <ThemedText variant="caption" tone="secondary">
-              incl. GST · base {formatINR(basePrice)} + GST {formatINR(gst)}
+              incl. GST · base {display.formattedUnitPrice} + GST {display.formattedGstAmount}
             </ThemedText>
 
-            {tags.length ? (
+            {display.tags.length ? (
               <View style={styles.tags}>
-                {tags.map((t) => (
+                {display.tags.map((t) => (
                   <View
                     key={t}
-                    style={[styles.tag, { backgroundColor: theme.colors.accent + '22', borderRadius: theme.radii.full }]}
+                    style={[
+                      styles.tag,
+                      { backgroundColor: theme.colors.accent + '22', borderRadius: theme.radii.full },
+                    ]}
                   >
                     <ThemedText variant="caption" tone="accent" weight="semibold">
                       {t}
@@ -88,7 +97,7 @@ export default function NumberDetailScreen() {
 
           {numerology ? (
             <Card style={styles.section}>
-              <ThemedText variant="heading" style={styles.numTitle}>
+              <ThemedText variant="heading" headingLevel={2} style={styles.numTitle}>
                 Numerology
               </ThemedText>
               <Row label="Total (backend)" value={String(data.total)} />
@@ -107,7 +116,17 @@ export default function NumberDetailScreen() {
             </Card>
           ) : null}
 
-          <Button title="Buy this number" variant="accent" />
+          <View style={styles.buySection}>
+            <Button
+              title="Buy this number"
+              variant="accent"
+              disabled
+              accessibilityHint="In-app checkout is not available yet"
+            />
+            <ThemedText variant="caption" tone="secondary" style={styles.buyNote}>
+              In-app checkout is coming soon. Order online at vipnumbershop.com.
+            </ThemedText>
+          </View>
         </>
       )}
     </Screen>
@@ -116,7 +135,11 @@ export default function NumberDetailScreen() {
 
 function Row({ label, value }: { label: string; value: string }) {
   return (
-    <View style={styles.row}>
+    <View
+      style={styles.row}
+      accessible
+      accessibilityLabel={`${label}: ${value}`}
+    >
       <ThemedText tone="secondary" variant="label">
         {label}
       </ThemedText>
@@ -141,4 +164,6 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   summary: { marginTop: 12 },
+  buySection: { gap: 8 },
+  buyNote: { textAlign: 'center' },
 });

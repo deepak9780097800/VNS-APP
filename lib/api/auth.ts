@@ -15,7 +15,7 @@ export interface VerifyOtpResult {
 }
 
 export async function requestOtp(phone: string): Promise<RequestOtpResult> {
-  if (USE_MOCKS) {
+  if (typeof __DEV__ !== 'undefined' && __DEV__ && USE_MOCKS) {
     return { phone, devOtp: '1234' };
   }
   return apiFetch<RequestOtpResult>('/auth/otp/request', {
@@ -29,7 +29,7 @@ export async function verifyOtp(
   phone: string,
   otp: string,
 ): Promise<VerifyOtpResult> {
-  if (USE_MOCKS) {
+  if (typeof __DEV__ !== 'undefined' && __DEV__ && USE_MOCKS) {
     // Accept the dev OTP; reject anything else to exercise the error path.
     if (otp !== '1234') {
       throw new Error('Invalid OTP');

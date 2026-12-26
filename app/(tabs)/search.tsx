@@ -1,21 +1,17 @@
 import { FlashList } from '@shopify/flash-list';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
-import {
-  ActivityIndicator,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  TextInput,
-  View,
-} from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
 
 import { NumberCard } from '@/components/NumberCard';
-import { Screen, ThemedText } from '@/components/ui';
-import { parsePrice, sellerTier } from '@/lib/api/format';
+import { FilterChip, Screen, StatusBanner, TextField, ThemedText } from '@/components/ui';
+import { dedupePagesIncremental } from '@/lib/api/dedupePages';
+import { getNumberDisplay } from '@/lib/api/format';
 import { getCategories, getCategoryPage, searchNumbersPage } from '@/lib/api/numbers';
-import type { Category, SearchNumbersParams, SubCategory, VipNumber } from '@/lib/api/types';
+import type { Category, SearchNumbersParams, SubCategory } from '@/lib/api/types';
+import { useDebouncedValue } from '@/lib/hooks/useDebouncedValue';
+import { seedNumberDetailCache } from '@/lib/query';
 import { useTheme } from '@/theme';
 
 type SellerFilter = 'ALL' | 'PREMIUM' | 'BASIC';
@@ -27,27 +23,16 @@ const SELLERS: { key: SellerFilter; label: string }[] = [
   { key: 'BASIC', label: 'Basic' },
 ];
 
-const SORTS: { key: SortMode; label: string }[] = [
-  { key: 'none', label: 'Relevance' },
-  { key: 'price_asc', label: 'Price ↑' },
-  { key: 'price_desc', label: 'Price ↓' },
+const SORTS: { key: SortMode; label: string; accessibleLabel: string }[] = [
+  { key: 'none', label: 'Relevance', accessibleLabel: 'Sort by relevance' },
+  { key: 'price_asc', label: 'Price ↑', accessibleLabel: 'Price low to high' },
+  { key: 'price_desc', label: 'Price ↓', accessibleLabel: 'Price high to low' },
 ];
-
-function dedupe(numbers: VipNumber[]): VipNumber[] {
-  const seen = new Set<string>();
-  const out: VipNumber[] = [];
-  for (const n of numbers) {
-    const key = String(n.productid ?? n.number);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(n);
-  }
-  return out;
-}
 
 export default function SearchScreen() {
   const theme = useTheme();
   const router = useRouter();
+  const queryClient = useQueryClient();
 
   const [query, setQuery] = useState('');
   const [activeParent, setActiveParent] = useState<Category | null>(null);
@@ -57,11 +42,15 @@ export default function SearchScreen() {
   const [maxPrice, setMaxPrice] = useState('');
   const [sort, setSort] = useState<SortMode>('none');
 
-  const searchMode = query.trim().length > 0;
+  const debouncedQuery = useDebouncedValue(query, 300);
+  const debouncedMinPrice = useDebouncedValue(minPrice, 300);
+  const debouncedMaxPrice = useDebouncedValue(maxPrice, 300);
+
+  const searchMode = debouncedQuery.trim().length > 0;
 
   const catsQuery = useQuery({
     queryKey: ['categories'],
-    queryFn: getCategories,
+    queryFn: ({ signal }) => getCategories(signal),
     staleTime: 30 * 60 * 1000,
   });
 
@@ -83,18 +72,18 @@ export default function SearchScreen() {
 
   const searchParams = useMemo<SearchNumbersParams>(
     () => ({
-      number: query.trim() || undefined,
+      number: debouncedQuery.trim() || undefined,
       seller: seller === 'ALL' ? 'BASIC,PREMIUM' : seller,
-      min_price: minPrice ? Number(minPrice) : undefined,
-      max_price: maxPrice ? Number(maxPrice) : undefined,
+      min_price: debouncedMinPrice ? Number(debouncedMinPrice) : undefined,
+      max_price: debouncedMaxPrice ? Number(debouncedMaxPrice) : undefined,
     }),
-    [query, seller, minPrice, maxPrice],
+    [debouncedQuery, seller, debouncedMinPrice, debouncedMaxPrice],
   );
 
   // Search: cursor pagination across tiers (per-tier nextURLs).
   const searchList = useInfiniteQuery({
     queryKey: ['search', searchParams],
-    queryFn: ({ pageParam }) => searchNumbersPage(searchParams, pageParam),
+    queryFn: ({ pageParam, signal }) => searchNumbersPage(searchParams, pageParam, signal),
     initialPageParam: undefined as (string | null)[] | undefined,
     getNextPageParam: (lastPage) =>
       lastPage.nextURLs.some(Boolean) ? lastPage.nextURLs : undefined,
@@ -104,12 +93,13 @@ export default function SearchScreen() {
   // Category browse: parent name + sub-category id, cursor pagination via nextURL.
   const categoryList = useInfiniteQuery({
     queryKey: ['category', activeSub?.id, seller],
-    queryFn: ({ pageParam }) =>
+    queryFn: ({ pageParam, signal }) =>
       getCategoryPage({
         category: activeParent!.name,
         id: activeSub!.id,
         seller: seller === 'ALL' ? undefined : seller,
         url: pageParam,
+        signal,
       }),
     initialPageParam: undefined as string | null | undefined,
     getNextPageParam: (lastPage) => lastPage.nextURL ?? undefined,
@@ -117,24 +107,22 @@ export default function SearchScreen() {
   });
 
   const rawItems = useMemo(() => {
-    if (searchMode) {
-      return dedupe((searchList.data?.pages ?? []).flatMap((p) => p.data));
-    }
-    return dedupe((categoryList.data?.pages ?? []).flatMap((p) => p.data ?? []));
-  }, [searchMode, searchList.data, categoryList.data]);
+    const pages = searchMode ? searchList.data?.pages : categoryList.data?.pages;
+    return dedupePagesIncremental(pages);
+  }, [searchMode, searchList.data?.pages, categoryList.data?.pages]);
 
   const items = useMemo(() => {
     let list = rawItems;
     if (seller !== 'ALL') {
       const tier = seller.toLowerCase();
-      list = list.filter((n) => sellerTier(n) === tier);
+      list = list.filter((n) => getNumberDisplay(n).tier === tier);
     }
 
-    const min = minPrice ? Number(minPrice) : undefined;
-    const max = maxPrice ? Number(maxPrice) : undefined;
+    const min = debouncedMinPrice ? Number(debouncedMinPrice) : undefined;
+    const max = debouncedMaxPrice ? Number(debouncedMaxPrice) : undefined;
     if (min != null || max != null) {
       list = list.filter((n) => {
-        const p = parsePrice(n.unit_price);
+        const p = n.unitPriceNum ?? getNumberDisplay(n).unitPrice;
         if (min != null && p < min) return false;
         if (max != null && p > max) return false;
         return true;
@@ -142,44 +130,56 @@ export default function SearchScreen() {
     }
 
     if (sort === 'price_asc') {
-      list = [...list].sort((a, b) => parsePrice(a.unit_price) - parsePrice(b.unit_price));
+      list = [...list].sort(
+        (a, b) =>
+          (a.unitPriceNum ?? getNumberDisplay(a).unitPrice) -
+          (b.unitPriceNum ?? getNumberDisplay(b).unitPrice),
+      );
     } else if (sort === 'price_desc') {
-      list = [...list].sort((a, b) => parsePrice(b.unit_price) - parsePrice(a.unit_price));
+      list = [...list].sort(
+        (a, b) =>
+          (b.unitPriceNum ?? getNumberDisplay(b).unitPrice) -
+          (a.unitPriceNum ?? getNumberDisplay(a).unitPrice),
+      );
     }
     return list;
-  }, [rawItems, seller, minPrice, maxPrice, sort]);
+  }, [rawItems, seller, debouncedMinPrice, debouncedMaxPrice, sort]);
 
   const isLoading = searchMode ? searchList.isLoading : categoryList.isLoading;
   const isError = searchMode ? searchList.isError : categoryList.isError;
   const isFetchingNextPage = searchMode
     ? searchList.isFetchingNextPage
     : categoryList.isFetchingNextPage;
+  const activeUpdatedAt = searchMode ? searchList.dataUpdatedAt : categoryList.dataUpdatedAt;
 
-  function loadMore() {
+  function handleRetry() {
     if (searchMode) {
-      if (searchList.hasNextPage && !searchList.isFetchingNextPage) searchList.fetchNextPage();
-    } else if (categoryList.hasNextPage && !categoryList.isFetchingNextPage) {
-      categoryList.fetchNextPage();
+      void searchList.refetch();
+    } else {
+      void categoryList.refetch();
     }
   }
 
-  const inputBg = {
-    backgroundColor: theme.colors.surface,
-    borderColor: theme.colors.border,
-    borderRadius: theme.radii.md,
-    color: theme.colors.textPrimary,
-  };
+  function loadMore() {
+    if (searchMode) {
+      if (searchList.hasNextPage && !searchList.isFetchingNextPage) {
+        void searchList.fetchNextPage();
+      }
+    } else if (categoryList.hasNextPage && !categoryList.isFetchingNextPage) {
+      void categoryList.fetchNextPage();
+    }
+  }
 
   return (
-    <Screen scroll={false} padded={false}>
+    <Screen title="Search | VNS" scroll={false} padded={false}>
       <View style={styles.header}>
-        <TextInput
+        <TextField
+          label="Search VIP numbers"
           value={query}
           onChangeText={setQuery}
-          placeholder="Search numbers e.g. 786, 99999…"
-          placeholderTextColor={theme.colors.textSecondary}
+          placeholder="e.g. 786, 99999…"
           keyboardType="number-pad"
-          style={[styles.input, inputBg]}
+          inputStyle={styles.searchInput}
         />
 
         {!searchMode ? (
@@ -189,32 +189,20 @@ export default function SearchScreen() {
               horizontal
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.chipRow}
+              role="group"
+              aria-label="Categories"
+              accessibilityLabel="Categories"
             >
-              {catsQuery.data?.map((cat) => {
-                const active = activeParent?.id === cat.id;
-                return (
-                  <Pressable
-                    key={String(cat.id)}
-                    onPress={() => selectParent(cat)}
-                    style={[
-                      styles.chip,
-                      {
-                        backgroundColor: active ? theme.colors.primary : theme.colors.surface,
-                        borderColor: active ? theme.colors.primary : theme.colors.border,
-                        borderRadius: theme.radii.full,
-                      },
-                    ]}
-                  >
-                    <ThemedText
-                      variant="label"
-                      tone={active ? 'inverse' : 'secondary'}
-                      weight="medium"
-                    >
-                      {cat.name}
-                    </ThemedText>
-                  </Pressable>
-                );
-              })}
+              {catsQuery.data?.map((cat) => (
+                <FilterChip
+                  key={String(cat.id)}
+                  label={cat.name}
+                  selected={activeParent?.id === cat.id}
+                  tone="primary"
+                  size="md"
+                  onPress={() => selectParent(cat)}
+                />
+              ))}
             </ScrollView>
 
             {/* Sub-categories of the active parent */}
@@ -223,32 +211,20 @@ export default function SearchScreen() {
                 horizontal
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={styles.chipRow}
+                role="group"
+                aria-label="Sub-categories"
+                accessibilityLabel="Sub-categories"
               >
-                {activeParent.sub_categories.map((sub) => {
-                  const active = activeSub?.id === sub.id;
-                  return (
-                    <Pressable
-                      key={String(sub.id)}
-                      onPress={() => setActiveSub(sub)}
-                      style={[
-                        styles.miniChip,
-                        {
-                          backgroundColor: active ? theme.colors.accent : theme.colors.surface,
-                          borderColor: active ? theme.colors.accent : theme.colors.border,
-                          borderRadius: theme.radii.full,
-                        },
-                      ]}
-                    >
-                      <ThemedText
-                        variant="caption"
-                        tone={active ? 'primary' : 'secondary'}
-                        weight="semibold"
-                      >
-                        {sub.name}
-                      </ThemedText>
-                    </Pressable>
-                  );
-                })}
+                {activeParent.sub_categories.map((sub) => (
+                  <FilterChip
+                    key={String(sub.id)}
+                    label={sub.name}
+                    selected={activeSub?.id === sub.id}
+                    tone="accent"
+                    size="sm"
+                    onPress={() => setActiveSub(sub)}
+                  />
+                ))}
               </ScrollView>
             ) : null}
           </>
@@ -258,90 +234,110 @@ export default function SearchScreen() {
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.chipRow}
+          role="group"
+          aria-label="Seller tier and sort options"
+          accessibilityLabel="Seller tier and sort options"
         >
-          {SELLERS.map((s) => {
-            const active = seller === s.key;
-            return (
-              <Pressable
+          <View
+            style={styles.inlineGroup}
+            role="group"
+            aria-label="Seller tier"
+            accessibilityLabel="Seller tier"
+          >
+            {SELLERS.map((s) => (
+              <FilterChip
                 key={s.key}
+                label={s.label}
+                selected={seller === s.key}
+                tone="accent"
+                size="sm"
                 onPress={() => setSeller(s.key)}
-                style={[
-                  styles.miniChip,
-                  {
-                    backgroundColor: active ? theme.colors.accent : theme.colors.surface,
-                    borderColor: active ? theme.colors.accent : theme.colors.border,
-                    borderRadius: theme.radii.full,
-                  },
-                ]}
-              >
-                <ThemedText variant="caption" tone={active ? 'primary' : 'secondary'} weight="semibold">
-                  {s.label}
-                </ThemedText>
-              </Pressable>
-            );
-          })}
-          <View style={styles.divider} />
-          {SORTS.map((s) => {
-            const active = sort === s.key;
-            return (
-              <Pressable
+              />
+            ))}
+          </View>
+          <View style={[styles.divider, { backgroundColor: theme.colors.border }]} />
+          <View
+            style={styles.inlineGroup}
+            role="group"
+            aria-label="Sort order"
+            accessibilityLabel="Sort order"
+          >
+            {SORTS.map((s) => (
+              <FilterChip
                 key={s.key}
+                label={s.label}
+                accessibilityLabel={s.accessibleLabel}
+                selected={sort === s.key}
+                tone="primary"
+                size="sm"
                 onPress={() => setSort(s.key)}
-                style={[
-                  styles.miniChip,
-                  {
-                    backgroundColor: active ? theme.colors.primary : theme.colors.surface,
-                    borderColor: active ? theme.colors.primary : theme.colors.border,
-                    borderRadius: theme.radii.full,
-                  },
-                ]}
-              >
-                <ThemedText variant="caption" tone={active ? 'inverse' : 'secondary'} weight="semibold">
-                  {s.label}
-                </ThemedText>
-              </Pressable>
-            );
-          })}
+              />
+            ))}
+          </View>
         </ScrollView>
 
-        <View style={styles.priceRow}>
-          <TextInput
+        <View
+          style={styles.priceRow}
+          role="group"
+          aria-label="Price range"
+          accessibilityLabel="Price range"
+        >
+          <TextField
+            label="Min price (₹)"
             value={minPrice}
             onChangeText={setMinPrice}
             placeholder="Min ₹"
-            placeholderTextColor={theme.colors.textSecondary}
             keyboardType="number-pad"
-            style={[styles.priceInput, inputBg]}
+            containerStyle={styles.priceField}
+            inputStyle={styles.priceInput}
           />
-          <TextInput
+          <TextField
+            label="Max price (₹)"
             value={maxPrice}
             onChangeText={setMaxPrice}
             placeholder="Max ₹"
-            placeholderTextColor={theme.colors.textSecondary}
             keyboardType="number-pad"
-            style={[styles.priceInput, inputBg]}
+            containerStyle={styles.priceField}
+            inputStyle={styles.priceInput}
           />
         </View>
       </View>
 
       {isLoading ? (
         <View style={styles.center}>
-          <ActivityIndicator color={theme.colors.primary} />
+          <StatusBanner mode="status" loading message="Loading numbers…" />
         </View>
       ) : isError ? (
         <View style={styles.center}>
-          <ThemedText tone="danger">Something went wrong. Pull to retry.</ThemedText>
+          <StatusBanner
+            mode="alert"
+            message="Could not load numbers. Please try again."
+            onRetry={handleRetry}
+          />
         </View>
       ) : items.length === 0 ? (
         <View style={styles.center}>
-          <ThemedText tone="secondary">कोई नंबर नहीं मिला (no numbers found).</ThemedText>
+          <StatusBanner mode="status">
+            <ThemedText tone="secondary" style={styles.emptyText}>
+              <ThemedText tone="secondary" lang="hi">
+                कोई नंबर नहीं मिला
+              </ThemedText>
+              {' (no numbers found).'}
+            </ThemedText>
+          </StatusBanner>
         </View>
       ) : (
         <FlashList
           data={items}
           keyExtractor={(item) => String(item.productid)}
           renderItem={({ item }) => (
-            <NumberCard item={item} onPress={(n) => router.push(`/number/${n.productid}`)} />
+            <NumberCard
+              item={item}
+              onPress={(n) => {
+                seedNumberDetailCache(queryClient, n, activeUpdatedAt);
+                router.push(`/number/${n.productid}`);
+              }}
+            />
           )}
           contentContainerStyle={styles.list}
           showsVerticalScrollIndicator={false}
@@ -349,7 +345,13 @@ export default function SearchScreen() {
           onEndReached={loadMore}
           ListFooterComponent={
             isFetchingNextPage ? (
-              <ActivityIndicator style={styles.footer} color={theme.colors.primary} />
+              <StatusBanner
+                mode="status"
+                compact
+                loading
+                message="Loading more numbers…"
+                style={styles.footer}
+              />
             ) : null
           }
         />
@@ -361,13 +363,11 @@ export default function SearchScreen() {
 const styles = StyleSheet.create({
   header: {
     paddingHorizontal: 16,
-    paddingTop: 12,
-    gap: 10,
+    paddingTop: 10,
+    gap: 8,
   },
-  input: {
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
+  searchInput: {
+    paddingVertical: 10,
     fontSize: 16,
   },
   chipRow: {
@@ -376,29 +376,26 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
     alignItems: 'center',
   },
-  chip: {
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    borderWidth: 1,
-  },
-  miniChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderWidth: 1,
+  inlineGroup: {
+    flexDirection: 'row',
+    gap: 8,
+    alignItems: 'center',
   },
   divider: { width: 1, alignSelf: 'stretch', marginHorizontal: 4 },
   priceRow: {
     flexDirection: 'row',
     gap: 10,
   },
-  priceInput: {
+  priceField: {
     flex: 1,
-    borderWidth: StyleSheet.hairlineWidth,
+  },
+  priceInput: {
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingVertical: 8,
     fontSize: 14,
   },
   list: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 24 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
-  footer: { paddingVertical: 16 },
+  emptyText: { textAlign: 'center' },
+  footer: { paddingVertical: 16, alignItems: 'center' },
 });

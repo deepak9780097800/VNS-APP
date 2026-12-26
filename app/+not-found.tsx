@@ -5,11 +5,13 @@ import { Screen, ThemedText } from '@/components/ui';
 
 export default function NotFoundScreen() {
   return (
-    <Screen>
+    <Screen title="Not found | VNS">
       <Stack.Screen options={{ title: 'Not found' }} />
       <View style={styles.center}>
-        <ThemedText variant="display">🔍</ThemedText>
-        <ThemedText variant="heading" style={styles.title}>
+        <ThemedText variant="display" decorative>
+          🔍
+        </ThemedText>
+        <ThemedText variant="heading" headingLevel={2} style={styles.title}>
           This screen doesn&apos;t exist.
         </ThemedText>
         <Link href="/(tabs)" style={styles.link}>

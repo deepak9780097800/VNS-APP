@@ -1,6 +1,6 @@
-import { apiFetch } from './client';
+import { apiFetch, isAbortError } from './client';
 import { USE_MOCKS } from './config';
-import { sellerTier } from './format';
+import { parsePrice, sellerTier } from './format';
 import type {
   Category,
   ListResponse,
@@ -20,11 +20,24 @@ const SEARCH_ENDPOINTS = [
   '/web/global/basic/search',
 ];
 
+function createAbortError(reason?: unknown): Error {
+  if (isAbortError(reason) && reason instanceof Error) return reason;
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+/** Attach pre-parsed numeric unit_price once at the API boundary without mutating. */
+function attachParsedPrice(item: VipNumber): VipNumber {
+  if (typeof item.unitPriceNum === 'number') return item;
+  return { ...item, unitPriceNum: parsePrice(item.unit_price) };
+}
+
 function buildSearchQuery(p: SearchNumbersParams): string {
   const qs = new URLSearchParams();
   qs.append('seller', p.seller ?? 'BASIC,PREMIUM');
   qs.append('star_status', 'true');
-  qs.append('paginate', '60');
+  qs.append('paginate', String(p.paginate ?? 60));
   if (p.number) qs.append('number', p.number);
   if (p.start_with) qs.append('start_with', p.start_with);
   if (p.end_with) qs.append('end_with', p.end_with);
@@ -36,10 +49,11 @@ function buildSearchQuery(p: SearchNumbersParams): string {
 }
 
 /** GET /web/categories — server-driven taxonomy (filter chips come from this). */
-export async function getCategories(): Promise<Category[]> {
+export async function getCategories(signal?: AbortSignal): Promise<Category[]> {
   if (USE_MOCKS) return MOCK_CATEGORIES;
   const resp = await apiFetch<{ data: Category[] }>('/web/categories', {
     skipAuth: true,
+    signal,
   });
   return resp.data ?? [];
 }
@@ -52,13 +66,21 @@ export async function getCategories(): Promise<Category[]> {
  * is page-based but embedded in `nextURL`, so we follow `nextURL` (cursor).
  * `seller` is an optional filter — only sent when the user picks one.
  */
-export async function getCategoryPage(args: {
-  category: string;
-  id: number;
-  paginate?: number;
-  seller?: string;
-  url?: string | null;
-}): Promise<ListResponse<VipNumber>> {
+export async function getCategoryPage(
+  args: {
+    category: string;
+    id: number;
+    paginate?: number;
+    seller?: string;
+    url?: string | null;
+    signal?: AbortSignal;
+  },
+  signalArg?: AbortSignal,
+): Promise<ListResponse<VipNumber>> {
+  const signal = args.signal ?? signalArg;
+  if (signal?.aborted) {
+    throw createAbortError(signal.reason);
+  }
   if (USE_MOCKS) return mockPage(args.url);
   let url = args.url;
   if (!url) {
@@ -70,7 +92,11 @@ export async function getCategoryPage(args: {
     if (args.seller) qs.append('seller', args.seller);
     url = `/web/categories/search?${qs}`;
   }
-  return apiFetch<ListResponse<VipNumber>>(url, { skipAuth: true });
+  const resp = await apiFetch<ListResponse<VipNumber>>(url, { skipAuth: true, signal });
+  return {
+    ...resp,
+    data: (resp.data ?? []).map(attachParsedPrice),
+  };
 }
 
 /** One cursor page across all search tiers, merged + deduped by productid. */
@@ -83,47 +109,157 @@ export interface SearchPage {
 export async function searchNumbersPage(
   params: SearchNumbersParams,
   cursors?: (string | null)[],
+  signal?: AbortSignal,
 ): Promise<SearchPage> {
+  if (signal?.aborted) {
+    throw createAbortError(signal.reason);
+  }
   if (USE_MOCKS) {
-    return { data: filterMock(params), nextURLs: SEARCH_ENDPOINTS.map(() => null) };
+    return {
+      data: filterMock(params).map(attachParsedPrice),
+      nextURLs: SEARCH_ENDPOINTS.map(() => null),
+    };
   }
 
   const qs = buildSearchQuery(params);
   const urls = cursors ?? SEARCH_ENDPOINTS.map((ep) => `${ep}?${qs}`);
 
-  const responses = await Promise.all(
+  let activeCount = 0;
+  for (const u of urls) {
+    if (u) activeCount += 1;
+  }
+
+  const settled = await Promise.allSettled(
     urls.map((u) =>
       u
-        ? apiFetch<ListResponse<VipNumber>>(u, { skipAuth: true }).catch(() => null)
+        ? apiFetch<ListResponse<VipNumber>>(u, { skipAuth: true, signal })
         : Promise.resolve(null),
     ),
   );
 
+  if (signal?.aborted) {
+    throw createAbortError(signal.reason);
+  }
+
   const seen = new Set<string>();
   const data: VipNumber[] = [];
   const nextURLs: (string | null)[] = [];
-  responses.forEach((r) => {
+  let fulfilledActive = 0;
+  let firstRejection: unknown = null;
+
+  for (let i = 0; i < settled.length; i += 1) {
+    const result = settled[i];
+    if (!urls[i]) {
+      nextURLs.push(null);
+      continue;
+    }
+
+    if (result.status === 'rejected') {
+      if (isAbortError(result.reason)) {
+        throw result.reason;
+      }
+      if (firstRejection === null) {
+        firstRejection = result.reason;
+      }
+      nextURLs.push(null);
+      continue;
+    }
+
+    fulfilledActive += 1;
+    const r = result.value;
     nextURLs.push(r?.nextURL ?? null);
-    (r?.data ?? []).forEach((n) => {
-      const key = String(n.productid ?? n.number);
-      if (seen.has(key)) return;
+    for (const raw of r?.data ?? []) {
+      const key = String(raw.productid ?? raw.number);
+      if (seen.has(key)) continue;
       seen.add(key);
-      data.push(n);
-    });
-  });
+      data.push(attachParsedPrice(raw));
+    }
+  }
+
+  if (activeCount > 0 && fulfilledActive === 0 && firstRejection !== null) {
+    throw firstRejection;
+  }
+
   return { data, nextURLs };
 }
 
-/** Convenience: merged first page of a tiered search (used by Home). */
+/**
+ * Bounded single-tier featured numbers loader for HomeScreen.
+ * Queries the top tier (`platinum`) with `paginate=limit` first and only falls
+ * back to lower tiers sequentially if fewer than `limit` unique items return.
+ */
+export async function getFeaturedNumbers(
+  limit = 3,
+  signal?: AbortSignal,
+): Promise<VipNumber[]> {
+  if (signal?.aborted) {
+    throw createAbortError(signal.reason);
+  }
+  if (limit <= 0) return [];
+  if (USE_MOCKS) {
+    return MOCK_NUMBERS.slice(0, limit).map(attachParsedPrice);
+  }
+
+  const qs = buildSearchQuery({ paginate: limit });
+  const seen = new Set<string>();
+  const data: VipNumber[] = [];
+  let anySucceeded = false;
+  let firstError: unknown = null;
+
+  for (const ep of SEARCH_ENDPOINTS) {
+    if (signal?.aborted) {
+      throw createAbortError(signal.reason);
+    }
+
+    try {
+      const resp = await apiFetch<ListResponse<VipNumber>>(`${ep}?${qs}`, {
+        skipAuth: true,
+        signal,
+      });
+      anySucceeded = true;
+      for (const raw of resp?.data ?? []) {
+        const key = String(raw.productid ?? raw.number);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        data.push(attachParsedPrice(raw));
+        if (data.length >= limit) {
+          return data.slice(0, limit);
+        }
+      }
+    } catch (err) {
+      if (signal?.aborted || isAbortError(err)) {
+        throw err;
+      }
+      if (firstError === null) {
+        firstError = err;
+      }
+    }
+  }
+
+  if (!anySucceeded && firstError !== null) {
+    throw firstError;
+  }
+
+  return data.slice(0, limit);
+}
+
+/** Convenience: merged first page of a tiered search. */
 export async function searchNumbers(
   params: SearchNumbersParams = {},
+  signal?: AbortSignal,
 ): Promise<VipNumber[]> {
-  const page = await searchNumbersPage(params);
+  const page = await searchNumbersPage(params, undefined, signal);
   return page.data;
 }
 
 /** GET /web/product?productid=<id> (or ?number=<digits> for 10-digit input). */
-export async function getNumber(idOrNumber: string | number): Promise<VipNumber> {
+export async function getNumber(
+  idOrNumber: string | number,
+  signal?: AbortSignal,
+): Promise<VipNumber> {
+  if (signal?.aborted) {
+    throw createAbortError(signal.reason);
+  }
   const val = String(idOrNumber);
   if (USE_MOCKS) {
     const compact = val.replace(/\s/g, '');
@@ -131,7 +267,7 @@ export async function getNumber(idOrNumber: string | number): Promise<VipNumber>
       (n) => String(n.productid) === val || n.number.replace(/\s/g, '') === compact,
     );
     if (!found) throw new Error(`Number ${val} not found`);
-    return found;
+    return attachParsedPrice(found);
   }
   const digits = val.replace(/\D/g, '');
   const param =
@@ -140,8 +276,9 @@ export async function getNumber(idOrNumber: string | number): Promise<VipNumber>
       : `productid=${encodeURIComponent(val)}`;
   const resp = await apiFetch<{ data: VipNumber }>(`/web/product?${param}`, {
     skipAuth: true,
+    signal,
   });
-  return resp.data;
+  return attachParsedPrice(resp.data);
 }
 
 // ---------------------------------------------------------------------------
@@ -149,7 +286,7 @@ export async function getNumber(idOrNumber: string | number): Promise<VipNumber>
 // ---------------------------------------------------------------------------
 
 function mockNumber(over: Partial<VipNumber> & Pick<VipNumber, 'productid' | 'number'>): VipNumber {
-  return {
+  const base: VipNumber = {
     productname: over.number,
     seller_type: 'basic',
     seller_status: 'active',
@@ -173,6 +310,7 @@ function mockNumber(over: Partial<VipNumber> & Pick<VipNumber, 'productid' | 'nu
     updated_at: '2026-01-01 00:00:00',
     ...over,
   };
+  return { ...base, unitPriceNum: parsePrice(base.unit_price) };
 }
 
 const MOCK_NUMBERS: VipNumber[] = [
@@ -243,7 +381,7 @@ function filterMock(params: SearchNumbersParams): VipNumber[] {
       const tiers = params.seller.toLowerCase().split(',');
       if (!tiers.includes(sellerTier(n))) return false;
     }
-    const price = parseFloat(n.unit_price);
+    const price = n.unitPriceNum ?? parsePrice(n.unit_price);
     if (params.min_price != null && price < params.min_price) return false;
     if (params.max_price != null && price > params.max_price) return false;
     return true;
@@ -255,7 +393,7 @@ function mockPage(url?: string | null): ListResponse<VipNumber> {
   return {
     status: 'success',
     message: null,
-    data: url ? [] : MOCK_NUMBERS,
+    data: url ? [] : MOCK_NUMBERS.map(attachParsedPrice),
     nextURL: null,
     previousURL: null,
     total: MOCK_NUMBERS.length,

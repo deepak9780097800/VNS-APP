@@ -1,45 +1,51 @@
 import { Stack } from 'expo-router';
 import { useMemo, useState } from 'react';
-import { StyleSheet, TextInput, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
-import { Card, Screen, ThemedText } from '@/components/ui';
+import { Card, Screen, StatusBanner, TextField, ThemedText } from '@/components/ui';
+import { useDebouncedValue } from '@/lib/hooks/useDebouncedValue';
 import { analyze } from '@/lib/numerology/engine';
-import { useTheme } from '@/theme';
 
 export default function NumerologyScreen() {
-  const theme = useTheme();
   const [value, setValue] = useState('');
 
   const result = useMemo(() => analyze(value), [value]);
   const hasDigits = value.replace(/\D/g, '').length > 0;
 
+  const debouncedValue = useDebouncedValue(value, 350);
+  const liveSummary = useMemo(() => {
+    const digits = debouncedValue.replace(/\D/g, '');
+    if (!digits.length) return null;
+    const r = analyze(debouncedValue);
+    return `Numerology updated: total ${r.total}, Bhagyank ${r.root} (${r.planet}), luck score ${r.luckScore} out of 100.`;
+  }, [debouncedValue]);
+
   return (
-    <Screen>
+    <Screen title="Numerology | VNS">
       <Stack.Screen options={{ title: 'Numerology checker' }} />
 
-      <ThemedText tone="secondary" style={styles.sub}>
-        Enter any mobile number to see its Vedic numerology reading.
-      </ThemedText>
-
-      <TextInput
+      <TextField
+        label="Mobile number"
+        helperText="Enter any mobile number to see its Vedic numerology reading."
         value={value}
         onChangeText={setValue}
         placeholder="Enter a number"
-        placeholderTextColor={theme.colors.textSecondary}
         keyboardType="number-pad"
-        style={[
-          styles.input,
-          {
-            backgroundColor: theme.colors.surface,
-            borderColor: theme.colors.border,
-            borderRadius: theme.radii.md,
-            color: theme.colors.textPrimary,
-          },
-        ]}
+        inputStyle={styles.input}
+      />
+
+      <StatusBanner
+        mode="status"
+        compact
+        message={liveSummary}
+        style={liveSummary ? styles.liveBanner : undefined}
       />
 
       {hasDigits ? (
         <Card style={styles.result}>
+          <ThemedText variant="heading" headingLevel={2} style={styles.cardTitle}>
+            Numerology reading
+          </ThemedText>
           <Row label="Total" value={String(result.total)} />
           <Row label="Bhagyank (root)" value={String(result.root)} />
           <Row label="Ruling planet" value={result.planet} />
@@ -59,7 +65,11 @@ export default function NumerologyScreen() {
 
 function Row({ label, value }: { label: string; value: string }) {
   return (
-    <View style={styles.row}>
+    <View
+      style={styles.row}
+      accessible
+      accessibilityLabel={`${label}: ${value}`}
+    >
       <ThemedText tone="secondary" variant="label">
         {label}
       </ThemedText>
@@ -71,15 +81,14 @@ function Row({ label, value }: { label: string; value: string }) {
 }
 
 const styles = StyleSheet.create({
-  sub: { marginBottom: 16 },
   input: {
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 14,
     paddingVertical: 14,
     fontSize: 20,
     letterSpacing: 2,
   },
-  result: { marginTop: 20 },
+  liveBanner: { marginTop: 12 },
+  result: { marginTop: 16 },
+  cardTitle: { marginBottom: 8 },
   row: {
     flexDirection: 'row',
     justifyContent: 'space-between',

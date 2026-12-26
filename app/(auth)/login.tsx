@@ -1,16 +1,21 @@
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
-import { StyleSheet, TextInput, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { StyleSheet, View } from 'react-native';
 
-import { Button, Screen, ThemedText } from '@/components/ui';
+import {
+  Button,
+  Screen,
+  StatusBanner,
+  TextField,
+  ThemedText,
+  type TextFieldRef,
+} from '@/components/ui';
 import { requestOtp, verifyOtp } from '@/lib/api/auth';
 import { useAuthStore } from '@/lib/store/auth';
-import { useTheme } from '@/theme';
 
 type Step = 'phone' | 'otp';
 
 export default function LoginScreen() {
-  const theme = useTheme();
   const router = useRouter();
   const login = useAuthStore((s) => s.login);
 
@@ -21,15 +26,25 @@ export default function LoginScreen() {
   const [error, setError] = useState<string | null>(null);
   const [hint, setHint] = useState<string | null>(null);
 
-  const inputStyle = [
-    styles.input,
-    {
-      backgroundColor: theme.colors.surface,
-      borderColor: theme.colors.border,
-      borderRadius: theme.radii.md,
-      color: theme.colors.textPrimary,
-    },
-  ];
+  const phoneInputRef = useRef<TextFieldRef>(null);
+  const otpInputRef = useRef<TextFieldRef>(null);
+  const hasMountedRef = useRef(false);
+
+  // Move focus between phone and OTP fields on user-initiated step transitions.
+  useEffect(() => {
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      if (step === 'otp') {
+        otpInputRef.current?.focus();
+      } else {
+        phoneInputRef.current?.focus();
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [step]);
 
   async function handleRequestOtp() {
     if (phone.trim().length < 10) {
@@ -41,7 +56,11 @@ export default function LoginScreen() {
     try {
       const res = await requestOtp(phone.trim());
       setStep('otp');
-      setHint(res.devOtp ? `Dev OTP: ${res.devOtp}` : null);
+      setHint(
+        typeof __DEV__ !== 'undefined' && __DEV__ && res.devOtp
+          ? `Dev OTP: ${res.devOtp}`
+          : null,
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to send OTP.');
     } finally {
@@ -64,8 +83,8 @@ export default function LoginScreen() {
   }
 
   return (
-    <Screen>
-      <ThemedText variant="title" style={styles.heading}>
+    <Screen title="Sign in | VNS">
+      <ThemedText variant="title" headingLevel={2} style={styles.heading}>
         {step === 'phone' ? 'Enter your phone' : 'Enter the OTP'}
       </ThemedText>
       <ThemedText tone="secondary" style={styles.sub}>
@@ -75,37 +94,42 @@ export default function LoginScreen() {
       </ThemedText>
 
       {step === 'phone' ? (
-        <TextInput
+        <TextField
+          ref={phoneInputRef}
+          label="Mobile number"
           value={phone}
           onChangeText={setPhone}
           placeholder="10-digit mobile number"
-          placeholderTextColor={theme.colors.textSecondary}
           keyboardType="number-pad"
+          autoComplete="tel-national"
+          textContentType="telephoneNumber"
           maxLength={10}
-          style={inputStyle}
+          error={error}
+          inputStyle={styles.input}
         />
       ) : (
-        <TextInput
+        <TextField
+          ref={otpInputRef}
+          label="One-time password"
           value={otp}
           onChangeText={setOtp}
           placeholder="4-digit OTP"
-          placeholderTextColor={theme.colors.textSecondary}
           keyboardType="number-pad"
+          autoComplete="one-time-code"
+          textContentType="oneTimeCode"
           maxLength={4}
-          style={inputStyle}
+          error={error}
+          inputStyle={styles.input}
         />
       )}
 
-      {hint ? (
-        <ThemedText tone="accent" variant="caption" style={styles.hint}>
-          {hint}
-        </ThemedText>
-      ) : null}
-      {error ? (
-        <ThemedText tone="danger" variant="label" style={styles.error}>
-          {error}
-        </ThemedText>
-      ) : null}
+      <StatusBanner
+        mode="status"
+        tone="accent"
+        compact
+        message={hint}
+        style={hint ? styles.hint : undefined}
+      />
 
       <View style={styles.actions}>
         {step === 'phone' ? (
@@ -134,13 +158,10 @@ const styles = StyleSheet.create({
   heading: { marginBottom: 6 },
   sub: { marginBottom: 24 },
   input: {
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 14,
     paddingVertical: 14,
     fontSize: 18,
     letterSpacing: 2,
   },
   hint: { marginTop: 10 },
-  error: { marginTop: 10 },
   actions: { marginTop: 24, gap: 8 },
 });

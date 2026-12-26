@@ -1,5 +1,12 @@
 import type { SellerTier, VipNumber } from './types';
 
+let inrFormatter: Intl.NumberFormat | null = null;
+try {
+  inrFormatter = new Intl.NumberFormat('en-IN');
+} catch {
+  inrFormatter = null;
+}
+
 /** Parse a decimal price string. "3820.00" -> 3820, "3,820.50" -> 3820.5. */
 export function parsePrice(value: string | number | null | undefined): number {
   if (value == null) return 0;
@@ -9,7 +16,11 @@ export function parsePrice(value: string | number | null | undefined): number {
 
 /** Render a number as INR, e.g. 3820 -> "₹3,820". */
 export function formatINR(value: number): string {
-  return `₹${Math.round(value).toLocaleString('en-IN')}`;
+  const rounded = Math.round(value);
+  if (inrFormatter) {
+    return `₹${inrFormatter.format(rounded)}`;
+  }
+  return `₹${rounded.toLocaleString('en-IN')}`;
 }
 
 /** Normalize the lowercase-ish seller_type to a known tier. */
@@ -47,4 +58,68 @@ export function patternTags(
     .map((s) => s.replace(/\*+/g, '').trim())
     .filter((s) => s.length > 0);
   return Array.from(new Set(labels)).slice(0, 4);
+}
+
+/** Precomputed display view model cached once per VipNumber object reference. */
+export interface NumberDisplayModel {
+  title: string;
+  unitPrice: number;
+  gstPrice: number;
+  gstAmount: number;
+  compareAtPrice: number;
+  formattedGstPrice: string;
+  formattedUnitPrice: string;
+  formattedGstAmount: string;
+  formattedCompareAtPrice: string;
+  showDiscount: boolean;
+  discountPercent: number;
+  tier: SellerTier;
+  isPremium: boolean;
+  isSponsored: boolean;
+  tags: string[];
+}
+
+const displayCache = new WeakMap<VipNumber, NumberDisplayModel>();
+
+/**
+ * Compute and WeakMap-cache all derived display fields for a catalog number.
+ * Recycled FlashList cells and detail screens read ready-to-render strings
+ * and numeric prices in O(1) without repeating regex or Intl work.
+ */
+export function getNumberDisplay(item: VipNumber): NumberDisplayModel {
+  const cached = displayCache.get(item);
+  if (cached) return cached;
+
+  const unitPrice =
+    typeof item.unitPriceNum === 'number' ? item.unitPriceNum : parsePrice(item.unit_price);
+  const rawGstPrice = parsePrice(item.price_with_gst);
+  const gstPrice = rawGstPrice || unitPrice;
+  const gstAmount = parsePrice(item.gst_price);
+  const compareAtPrice = parsePrice(item.compare_at_price);
+  const showDiscount = compareAtPrice > unitPrice;
+  const discountPct = showDiscount
+    ? Math.round(((compareAtPrice - unitPrice) / compareAtPrice) * 100)
+    : 0;
+  const tier = sellerTier(item);
+
+  const model: NumberDisplayModel = {
+    title: item.productname?.trim() || item.number,
+    unitPrice,
+    gstPrice,
+    gstAmount,
+    compareAtPrice,
+    formattedGstPrice: formatINR(gstPrice),
+    formattedUnitPrice: formatINR(unitPrice),
+    formattedGstAmount: formatINR(gstAmount),
+    formattedCompareAtPrice: formatINR(compareAtPrice),
+    showDiscount,
+    discountPercent: discountPct,
+    tier,
+    isPremium: tier === 'premium',
+    isSponsored: (item.star_status ?? '').toLowerCase() === 'sponsored',
+    tags: patternTags(item),
+  };
+
+  displayCache.set(item, model);
+  return model;
 }

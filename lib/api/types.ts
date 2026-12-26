@@ -41,6 +41,8 @@ export interface VipNumber {
   suffix_3?: string;
   suffix_4?: string;
   suffix_5?: string;
+  /** Pre-parsed numeric unit price attached once at the API fetch boundary. */
+  unitPriceNum?: number;
 }
 
 /** A sub-category — its `id` is what /web/categories/search filters on. */
@@ -107,6 +109,7 @@ export interface SearchNumbersParams {
   min_price?: number;
   max_price?: number;
   sort?: string;
+  paginate?: number;
 }
 
 /** Params for category-filtered listing (/web/categories/search). */

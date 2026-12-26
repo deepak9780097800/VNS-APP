@@ -9,10 +9,12 @@ export default function OrdersScreen() {
 
   if (!token) {
     return (
-      <Screen>
+      <Screen title="Orders | VNS">
         <View style={styles.center}>
-          <ThemedText variant="display">🧾</ThemedText>
-          <ThemedText variant="heading" style={styles.title}>
+          <ThemedText variant="display" decorative>
+            🧾
+          </ThemedText>
+          <ThemedText variant="heading" headingLevel={2} style={styles.title}>
             Sign in to view orders
           </ThemedText>
           <ThemedText tone="secondary" style={styles.sub}>
@@ -27,9 +29,11 @@ export default function OrdersScreen() {
   }
 
   return (
-    <Screen>
+    <Screen title="Orders | VNS">
       <View style={styles.center}>
-        <ThemedText variant="heading">No orders yet</ThemedText>
+        <ThemedText variant="heading" headingLevel={2}>
+          No orders yet
+        </ThemedText>
         <ThemedText tone="secondary" style={styles.sub}>
           When you buy a number, it will show up here.
         </ThemedText>

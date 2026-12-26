@@ -4,10 +4,12 @@ import { Screen, ThemedText } from '@/components/ui';
 
 export default function WishlistScreen() {
   return (
-    <Screen>
+    <Screen title="Wishlist | VNS">
       <View style={styles.empty}>
-        <ThemedText variant="display">❤️</ThemedText>
-        <ThemedText variant="heading" style={styles.title}>
+        <ThemedText variant="display" decorative>
+          ❤️
+        </ThemedText>
+        <ThemedText variant="heading" headingLevel={2} style={styles.title}>
           Your wishlist is empty
         </ThemedText>
         <ThemedText tone="secondary" style={styles.sub}>

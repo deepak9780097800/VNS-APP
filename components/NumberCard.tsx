@@ -1,14 +1,7 @@
-import { Pressable, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
-import { ThemedText } from '@/components/ui';
-import {
-  discountPercent,
-  formatINR,
-  hasDiscount,
-  parsePrice,
-  patternTags,
-  sellerTier,
-} from '@/lib/api/format';
+import { FocusablePressable, ThemedText } from '@/components/ui';
+import { getNumberDisplay } from '@/lib/api/format';
 import type { VipNumber } from '@/lib/api/types';
 import { useTheme } from '@/theme';
 
@@ -19,24 +12,34 @@ export interface NumberCardProps {
 
 export function NumberCard({ item, onPress }: NumberCardProps) {
   const theme = useTheme();
+  const display = getNumberDisplay(item);
 
-  const gstPrice = parsePrice(item.price_with_gst) || parsePrice(item.unit_price);
-  const showDiscount = hasDiscount(item);
-  const discount = discountPercent(item);
-  const isPremium = sellerTier(item) === 'premium';
-  const isSponsored = item.star_status?.toLowerCase() === 'sponsored';
-  const tags = patternTags(item);
-  const title = item.productname?.trim() || item.number;
+  const summaryParts = [
+    display.title,
+    display.isPremium ? 'Premium' : 'Basic',
+    display.isSponsored ? 'Sponsored' : null,
+    `${display.formattedGstPrice} including GST`,
+    display.showDiscount
+      ? `Original price ${display.formattedCompareAtPrice}${
+          display.discountPercent > 0 ? `, ${display.discountPercent}% off` : ''
+        }`
+      : null,
+    display.tags.length ? display.tags.join(', ') : null,
+  ].filter(Boolean);
+  const summaryLabel = summaryParts.join('. ');
 
   return (
-    <Pressable
-      accessibilityRole="button"
+    <FocusablePressable
+      role="link"
+      accessibilityRole="link"
+      accessibilityLabel={summaryLabel}
+      aria-label={summaryLabel}
       onPress={() => onPress?.(item)}
       style={({ pressed }) => [
         styles.card,
         {
           backgroundColor: theme.colors.surface,
-          borderColor: isPremium ? theme.colors.accent : theme.colors.border,
+          borderColor: display.isPremium ? theme.colors.accent : theme.colors.border,
           borderRadius: theme.radii.md,
           padding: theme.spacing.base,
           opacity: pressed ? 0.9 : 1,
@@ -45,12 +48,12 @@ export function NumberCard({ item, onPress }: NumberCardProps) {
     >
       <View style={styles.headerRow}>
         <ThemedText variant="heading" style={styles.number}>
-          {title}
+          {display.title}
         </ThemedText>
         <View style={styles.badges}>
-          {isSponsored ? (
-            <View style={[styles.badge, { backgroundColor: theme.colors.textSecondary }]}>
-              <ThemedText variant="caption" tone="inverse" weight="semibold">
+          {display.isSponsored ? (
+            <View style={[styles.badge, { backgroundColor: theme.colors.badgeNeutralBg }]}>
+              <ThemedText variant="caption" tone="onBadgeNeutral" weight="semibold">
                 SPONSORED
               </ThemedText>
             </View>
@@ -58,23 +61,23 @@ export function NumberCard({ item, onPress }: NumberCardProps) {
           <View
             style={[
               styles.badge,
-              { backgroundColor: isPremium ? theme.colors.accent : theme.colors.border },
+              { backgroundColor: display.isPremium ? theme.colors.accent : theme.colors.border },
             ]}
           >
             <ThemedText
               variant="caption"
-              tone={isPremium ? 'primary' : 'secondary'}
+              tone={display.isPremium ? 'onAccent' : 'primary'}
               weight="semibold"
             >
-              {isPremium ? '★ PREMIUM' : 'BASIC'}
+              {display.isPremium ? '★ PREMIUM' : 'BASIC'}
             </ThemedText>
           </View>
         </View>
       </View>
 
-      {tags.length ? (
+      {display.tags.length ? (
         <View style={styles.tagRow}>
-          {tags.map((tag) => (
+          {display.tags.map((tag) => (
             <View
               key={tag}
               style={[
@@ -92,16 +95,21 @@ export function NumberCard({ item, onPress }: NumberCardProps) {
 
       <View style={styles.priceRow}>
         <ThemedText variant="title" tone="accent" weight="bold">
-          {formatINR(gstPrice)}
+          {display.formattedGstPrice}
         </ThemedText>
-        {showDiscount ? (
+        {display.showDiscount ? (
           <>
-            <ThemedText variant="label" tone="secondary" style={styles.mrp}>
-              {formatINR(parsePrice(item.compare_at_price))}
+            <ThemedText
+              variant="label"
+              tone="secondary"
+              style={styles.mrp}
+              accessibilityLabel={`Original price ${display.formattedCompareAtPrice}`}
+            >
+              Was {display.formattedCompareAtPrice}
             </ThemedText>
-            {discount > 0 ? (
+            {display.discountPercent > 0 ? (
               <ThemedText variant="label" tone="success" weight="semibold">
-                {discount}% off
+                {display.discountPercent}% off
               </ThemedText>
             ) : null}
           </>
@@ -110,7 +118,7 @@ export function NumberCard({ item, onPress }: NumberCardProps) {
       <ThemedText variant="caption" tone="secondary">
         incl. GST
       </ThemedText>
-    </Pressable>
+    </FocusablePressable>
   );
 }
 
