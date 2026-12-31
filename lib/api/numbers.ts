@@ -33,11 +33,14 @@ function attachParsedPrice(item: VipNumber): VipNumber {
   return { ...item, unitPriceNum: parsePrice(item.unit_price) };
 }
 
+/** Default per-tier page size across 5 parallel search tiers (5 * 12 = 60 items/page). */
+const DEFAULT_TIER_PAGINATE = 12;
+
 function buildSearchQuery(p: SearchNumbersParams): string {
   const qs = new URLSearchParams();
   qs.append('seller', p.seller ?? 'BASIC,PREMIUM');
   qs.append('star_status', 'true');
-  qs.append('paginate', String(p.paginate ?? 60));
+  qs.append('paginate', String(p.paginate ?? DEFAULT_TIER_PAGINATE));
   if (p.number) qs.append('number', p.number);
   if (p.start_with) qs.append('start_with', p.start_with);
   if (p.end_with) qs.append('end_with', p.end_with);

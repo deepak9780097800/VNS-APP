@@ -1,7 +1,7 @@
 import { FlashList } from '@shopify/flash-list';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 
 import { NumberCard } from '@/components/NumberCard';
@@ -9,7 +9,7 @@ import { FilterChip, Screen, StatusBanner, TextField, ThemedText } from '@/compo
 import { dedupePagesIncremental } from '@/lib/api/dedupePages';
 import { getNumberDisplay } from '@/lib/api/format';
 import { getCategories, getCategoryPage, searchNumbersPage } from '@/lib/api/numbers';
-import type { Category, SearchNumbersParams, SubCategory } from '@/lib/api/types';
+import type { Category, SearchNumbersParams, SubCategory, VipNumber } from '@/lib/api/types';
 import { useDebouncedValue } from '@/lib/hooks/useDebouncedValue';
 import { seedNumberDetailCache } from '@/lib/query';
 import { useTheme } from '@/theme';
@@ -29,22 +29,104 @@ const SORTS: { key: SortMode; label: string; accessibleLabel: string }[] = [
   { key: 'price_desc', label: 'Price ↓', accessibleLabel: 'Price high to low' },
 ];
 
+const keyExtractor = (item: VipNumber) => String(item.productid);
+
+const getItemType = (item: VipNumber) => {
+  const display = getNumberDisplay(item);
+  return `${display.tags.length > 0 ? 'T' : 'N'}-${display.showDiscount ? 'D' : 'S'}`;
+};
+
+interface SearchInputsProps {
+  onDebouncedQueryChange: (val: string) => void;
+  onDebouncedMinPriceChange: (val: string) => void;
+  onDebouncedMaxPriceChange: (val: string) => void;
+  children?: React.ReactNode;
+}
+
+/**
+ * Isolates raw text input keystrokes from the FlashList tree so typing does
+ * not re-render list cells until the 300ms debounced values commit.
+ */
+const SearchFilterHeader = memo(function SearchFilterHeader({
+  onDebouncedQueryChange,
+  onDebouncedMinPriceChange,
+  onDebouncedMaxPriceChange,
+  children,
+}: SearchInputsProps) {
+  const [query, setQuery] = useState('');
+  const [minPrice, setMinPrice] = useState('');
+  const [maxPrice, setMaxPrice] = useState('');
+
+  const debouncedQuery = useDebouncedValue(query, 300);
+  const debouncedMinPrice = useDebouncedValue(minPrice, 300);
+  const debouncedMaxPrice = useDebouncedValue(maxPrice, 300);
+
+  useEffect(() => {
+    onDebouncedQueryChange(debouncedQuery);
+  }, [debouncedQuery, onDebouncedQueryChange]);
+
+  useEffect(() => {
+    onDebouncedMinPriceChange(debouncedMinPrice);
+  }, [debouncedMinPrice, onDebouncedMinPriceChange]);
+
+  useEffect(() => {
+    onDebouncedMaxPriceChange(debouncedMaxPrice);
+  }, [debouncedMaxPrice, onDebouncedMaxPriceChange]);
+
+  return (
+    <View style={styles.header}>
+      <TextField
+        label="Search VIP numbers"
+        value={query}
+        onChangeText={setQuery}
+        placeholder="e.g. 786, 99999…"
+        keyboardType="number-pad"
+        inputStyle={styles.searchInput}
+      />
+
+      {children}
+
+      <View
+        style={styles.priceRow}
+        role="group"
+        aria-label="Price range"
+        accessibilityLabel="Price range"
+      >
+        <TextField
+          label="Min price (₹)"
+          value={minPrice}
+          onChangeText={setMinPrice}
+          placeholder="Min ₹"
+          keyboardType="number-pad"
+          containerStyle={styles.priceField}
+          inputStyle={styles.priceInput}
+        />
+        <TextField
+          label="Max price (₹)"
+          value={maxPrice}
+          onChangeText={setMaxPrice}
+          placeholder="Max ₹"
+          keyboardType="number-pad"
+          containerStyle={styles.priceField}
+          inputStyle={styles.priceInput}
+        />
+      </View>
+    </View>
+  );
+});
+
 export default function SearchScreen() {
   const theme = useTheme();
   const router = useRouter();
   const queryClient = useQueryClient();
 
-  const [query, setQuery] = useState('');
-  const [activeParent, setActiveParent] = useState<Category | null>(null);
-  const [activeSub, setActiveSub] = useState<SubCategory | null>(null);
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [debouncedMinPrice, setDebouncedMinPrice] = useState('');
+  const [debouncedMaxPrice, setDebouncedMaxPrice] = useState('');
+  const [selectedParent, setSelectedParent] = useState<Category | null>(null);
+  const [selectedSub, setSelectedSub] = useState<SubCategory | null>(null);
   const [seller, setSeller] = useState<SellerFilter>('ALL');
-  const [minPrice, setMinPrice] = useState('');
-  const [maxPrice, setMaxPrice] = useState('');
   const [sort, setSort] = useState<SortMode>('none');
-
-  const debouncedQuery = useDebouncedValue(query, 300);
-  const debouncedMinPrice = useDebouncedValue(minPrice, 300);
-  const debouncedMaxPrice = useDebouncedValue(maxPrice, 300);
 
   const searchMode = debouncedQuery.trim().length > 0;
 
@@ -54,21 +136,14 @@ export default function SearchScreen() {
     staleTime: 30 * 60 * 1000,
   });
 
-  // On load, pick the first parent category so browse mode has content.
-  useEffect(() => {
-    if (!searchMode && !activeParent && catsQuery.data?.length) {
-      setActiveParent(catsQuery.data[0]);
-    }
-  }, [searchMode, activeParent, catsQuery.data]);
+  // Derive default parent & sub-category synchronously without chained effects
+  const activeParent = selectedParent ?? catsQuery.data?.[0] ?? null;
+  const activeSub = selectedSub ?? activeParent?.sub_categories?.[0] ?? null;
 
-  // When the parent changes, auto-select its first sub-category.
-  useEffect(() => {
-    if (activeParent) {
-      setActiveSub(activeParent.sub_categories?.[0] ?? null);
-    }
-  }, [activeParent]);
-
-  const selectParent = (cat: Category) => setActiveParent(cat);
+  const selectParent = useCallback((cat: Category) => {
+    setSelectedParent(cat);
+    setSelectedSub(cat.sub_categories?.[0] ?? null);
+  }, []);
 
   const searchParams = useMemo<SearchNumbersParams>(
     () => ({
@@ -92,7 +167,7 @@ export default function SearchScreen() {
 
   // Category browse: parent name + sub-category id, cursor pagination via nextURL.
   const categoryList = useInfiniteQuery({
-    queryKey: ['category', activeSub?.id, seller],
+    queryKey: ['category', activeParent?.id, activeSub?.id, seller],
     queryFn: ({ pageParam, signal }) =>
       getCategoryPage({
         category: activeParent!.name,
@@ -145,22 +220,39 @@ export default function SearchScreen() {
     return list;
   }, [rawItems, seller, debouncedMinPrice, debouncedMaxPrice, sort]);
 
-  const isLoading = searchMode ? searchList.isLoading : categoryList.isLoading;
+  const isLoading = searchMode
+    ? searchList.isLoading
+    : catsQuery.isLoading || categoryList.isLoading;
   const isError = searchMode ? searchList.isError : categoryList.isError;
   const isFetchingNextPage = searchMode
     ? searchList.isFetchingNextPage
     : categoryList.isFetchingNextPage;
   const activeUpdatedAt = searchMode ? searchList.dataUpdatedAt : categoryList.dataUpdatedAt;
+  const updatedAtRef = useRef(activeUpdatedAt);
+  updatedAtRef.current = activeUpdatedAt;
 
-  function handleRetry() {
+  const handleCardPress = useCallback(
+    (n: VipNumber) => {
+      seedNumberDetailCache(queryClient, n, updatedAtRef.current);
+      router.push(`/number/${n.productid}`);
+    },
+    [queryClient, router],
+  );
+
+  const renderItem = useCallback(
+    ({ item }: { item: VipNumber }) => <NumberCard item={item} onPress={handleCardPress} />,
+    [handleCardPress],
+  );
+
+  const handleRetry = useCallback(() => {
     if (searchMode) {
       void searchList.refetch();
     } else {
       void categoryList.refetch();
     }
-  }
+  }, [searchMode, searchList, categoryList]);
 
-  function loadMore() {
+  const loadMore = useCallback(() => {
     if (searchMode) {
       if (searchList.hasNextPage && !searchList.isFetchingNextPage) {
         void searchList.fetchNextPage();
@@ -168,20 +260,29 @@ export default function SearchScreen() {
     } else if (categoryList.hasNextPage && !categoryList.isFetchingNextPage) {
       void categoryList.fetchNextPage();
     }
-  }
+  }, [searchMode, searchList, categoryList]);
+
+  const listFooter = useMemo(
+    () =>
+      isFetchingNextPage ? (
+        <StatusBanner
+          mode="status"
+          compact
+          loading
+          message="Loading more numbers…"
+          style={styles.footer}
+        />
+      ) : null,
+    [isFetchingNextPage],
+  );
 
   return (
     <Screen title="Search | VNS" scroll={false} padded={false}>
-      <View style={styles.header}>
-        <TextField
-          label="Search VIP numbers"
-          value={query}
-          onChangeText={setQuery}
-          placeholder="e.g. 786, 99999…"
-          keyboardType="number-pad"
-          inputStyle={styles.searchInput}
-        />
-
+      <SearchFilterHeader
+        onDebouncedQueryChange={setDebouncedQuery}
+        onDebouncedMinPriceChange={setDebouncedMinPrice}
+        onDebouncedMaxPriceChange={setDebouncedMaxPrice}
+      >
         {!searchMode ? (
           <>
             {/* Parent categories */}
@@ -222,7 +323,7 @@ export default function SearchScreen() {
                     selected={activeSub?.id === sub.id}
                     tone="accent"
                     size="sm"
-                    onPress={() => setActiveSub(sub)}
+                    onPress={() => setSelectedSub(sub)}
                   />
                 ))}
               </ScrollView>
@@ -275,33 +376,7 @@ export default function SearchScreen() {
             ))}
           </View>
         </ScrollView>
-
-        <View
-          style={styles.priceRow}
-          role="group"
-          aria-label="Price range"
-          accessibilityLabel="Price range"
-        >
-          <TextField
-            label="Min price (₹)"
-            value={minPrice}
-            onChangeText={setMinPrice}
-            placeholder="Min ₹"
-            keyboardType="number-pad"
-            containerStyle={styles.priceField}
-            inputStyle={styles.priceInput}
-          />
-          <TextField
-            label="Max price (₹)"
-            value={maxPrice}
-            onChangeText={setMaxPrice}
-            placeholder="Max ₹"
-            keyboardType="number-pad"
-            containerStyle={styles.priceField}
-            inputStyle={styles.priceInput}
-          />
-        </View>
-      </View>
+      </SearchFilterHeader>
 
       {isLoading ? (
         <View style={styles.center}>
@@ -329,31 +404,14 @@ export default function SearchScreen() {
       ) : (
         <FlashList
           data={items}
-          keyExtractor={(item) => String(item.productid)}
-          renderItem={({ item }) => (
-            <NumberCard
-              item={item}
-              onPress={(n) => {
-                seedNumberDetailCache(queryClient, n, activeUpdatedAt);
-                router.push(`/number/${n.productid}`);
-              }}
-            />
-          )}
+          keyExtractor={keyExtractor}
+          getItemType={getItemType}
+          renderItem={renderItem}
           contentContainerStyle={styles.list}
           showsVerticalScrollIndicator={false}
           onEndReachedThreshold={0.5}
           onEndReached={loadMore}
-          ListFooterComponent={
-            isFetchingNextPage ? (
-              <StatusBanner
-                mode="status"
-                compact
-                loading
-                message="Loading more numbers…"
-                style={styles.footer}
-              />
-            ) : null
-          }
+          ListFooterComponent={listFooter}
         />
       )}
     </Screen>

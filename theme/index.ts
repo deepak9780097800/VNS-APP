@@ -1,3 +1,4 @@
+import { createContext, createElement, useContext, type ReactNode } from 'react';
 import { useColorScheme } from 'react-native';
 
 import { darkColors, lightColors, type ColorTokens } from './colors';
@@ -28,13 +29,23 @@ export const darkTheme: Theme = {
   radii,
 };
 
+const ThemeContext = createContext<Theme>(lightTheme);
+
 /**
- * Resolves the active theme from the OS color scheme.
- * `app.json` sets `userInterfaceStyle: "automatic"`, so this follows the device.
+ * Subscribes once to the OS color scheme at the app root and provides
+ * the resolved Theme to all descendants without per-component subscriptions.
+ */
+export function ThemeProvider({ children }: { children: ReactNode }) {
+  const scheme = useColorScheme();
+  const theme = scheme === 'dark' ? darkTheme : lightTheme;
+  return createElement(ThemeContext.Provider, { value: theme }, children);
+}
+
+/**
+ * Reads the active theme from ThemeProvider context (defaults to lightTheme).
  */
 export function useTheme(): Theme {
-  const scheme = useColorScheme();
-  return scheme === 'dark' ? darkTheme : lightTheme;
+  return useContext(ThemeContext);
 }
 
 export { lightColors, darkColors, spacing, radii, typography };

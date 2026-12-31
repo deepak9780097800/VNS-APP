@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { FocusablePressable, ThemedText } from '@/components/ui';
@@ -10,30 +11,14 @@ export interface NumberCardProps {
   onPress?: (item: VipNumber) => void;
 }
 
-export function NumberCard({ item, onPress }: NumberCardProps) {
+export const NumberCard = memo(function NumberCard({ item, onPress }: NumberCardProps) {
   const theme = useTheme();
   const display = getNumberDisplay(item);
-
-  const summaryParts = [
-    display.title,
-    display.isPremium ? 'Premium' : 'Basic',
-    display.isSponsored ? 'Sponsored' : null,
-    `${display.formattedGstPrice} including GST`,
-    display.showDiscount
-      ? `Original price ${display.formattedCompareAtPrice}${
-          display.discountPercent > 0 ? `, ${display.discountPercent}% off` : ''
-        }`
-      : null,
-    display.tags.length ? display.tags.join(', ') : null,
-  ].filter(Boolean);
-  const summaryLabel = summaryParts.join('. ');
 
   return (
     <FocusablePressable
       role="link"
       accessibilityRole="link"
-      accessibilityLabel={summaryLabel}
-      aria-label={summaryLabel}
       onPress={() => onPress?.(item)}
       style={({ pressed }) => [
         styles.card,
@@ -69,7 +54,16 @@ export function NumberCard({ item, onPress }: NumberCardProps) {
               tone={display.isPremium ? 'onAccent' : 'primary'}
               weight="semibold"
             >
-              {display.isPremium ? '★ PREMIUM' : 'BASIC'}
+              {display.isPremium ? (
+                <>
+                  <ThemedText variant="caption" tone="onAccent" weight="semibold" decorative>
+                    {'★ '}
+                  </ThemedText>
+                  PREMIUM
+                </>
+              ) : (
+                'BASIC'
+              )}
             </ThemedText>
           </View>
         </View>
@@ -99,12 +93,7 @@ export function NumberCard({ item, onPress }: NumberCardProps) {
         </ThemedText>
         {display.showDiscount ? (
           <>
-            <ThemedText
-              variant="label"
-              tone="secondary"
-              style={styles.mrp}
-              accessibilityLabel={`Original price ${display.formattedCompareAtPrice}`}
-            >
+            <ThemedText variant="label" tone="secondary" style={styles.mrp}>
               Was {display.formattedCompareAtPrice}
             </ThemedText>
             {display.discountPercent > 0 ? (
@@ -120,7 +109,7 @@ export function NumberCard({ item, onPress }: NumberCardProps) {
       </ThemedText>
     </FocusablePressable>
   );
-}
+});
 
 const styles = StyleSheet.create({
   card: {

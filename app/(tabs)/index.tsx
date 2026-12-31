@@ -36,8 +36,6 @@ export default function HomeScreen() {
           <PressableCard
             role="link"
             accessibilityRole="link"
-            accessibilityLabel="Numerology. Check any number"
-            aria-label="Numerology. Check any number"
             style={styles.quickCard}
           >
             <View style={styles.quickHeadingRow}>
@@ -57,8 +55,6 @@ export default function HomeScreen() {
           <PressableCard
             role="link"
             accessibilityRole="link"
-            accessibilityLabel="Ask VNS. AI assistant"
-            aria-label="Ask VNS. AI assistant"
             style={styles.quickCard}
           >
             <View style={styles.quickHeadingRow}>
