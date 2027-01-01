@@ -7,7 +7,7 @@ import { ScrollView, StyleSheet, View } from 'react-native';
 import { NumberCard } from '@/components/NumberCard';
 import { FilterChip, Screen, StatusBanner, TextField, ThemedText } from '@/components/ui';
 import { dedupePagesIncremental } from '@/lib/api/dedupePages';
-import { getNumberDisplay } from '@/lib/api/format';
+import { hasDiscount, hasPatternTags, parsePrice, sellerTier } from '@/lib/api/format';
 import { getCategories, getCategoryPage, searchNumbersPage } from '@/lib/api/numbers';
 import type { Category, SearchNumbersParams, SubCategory, VipNumber } from '@/lib/api/types';
 import { useDebouncedValue } from '@/lib/hooks/useDebouncedValue';
@@ -31,10 +31,8 @@ const SORTS: { key: SortMode; label: string; accessibleLabel: string }[] = [
 
 const keyExtractor = (item: VipNumber) => String(item.productid);
 
-const getItemType = (item: VipNumber) => {
-  const display = getNumberDisplay(item);
-  return `${display.tags.length > 0 ? 'T' : 'N'}-${display.showDiscount ? 'D' : 'S'}`;
-};
+const getItemType = (item: VipNumber) =>
+  `${hasPatternTags(item) ? 'T' : 'N'}-${hasDiscount(item) ? 'D' : 'S'}`;
 
 interface SearchInputsProps {
   onDebouncedQueryChange: (val: string) => void;
@@ -190,14 +188,14 @@ export default function SearchScreen() {
     let list = rawItems;
     if (seller !== 'ALL') {
       const tier = seller.toLowerCase();
-      list = list.filter((n) => getNumberDisplay(n).tier === tier);
+      list = list.filter((n) => sellerTier(n) === tier);
     }
 
     const min = debouncedMinPrice ? Number(debouncedMinPrice) : undefined;
     const max = debouncedMaxPrice ? Number(debouncedMaxPrice) : undefined;
     if (min != null || max != null) {
       list = list.filter((n) => {
-        const p = n.unitPriceNum ?? getNumberDisplay(n).unitPrice;
+        const p = n.unitPriceNum ?? parsePrice(n.unit_price);
         if (min != null && p < min) return false;
         if (max != null && p > max) return false;
         return true;
@@ -207,14 +205,14 @@ export default function SearchScreen() {
     if (sort === 'price_asc') {
       list = [...list].sort(
         (a, b) =>
-          (a.unitPriceNum ?? getNumberDisplay(a).unitPrice) -
-          (b.unitPriceNum ?? getNumberDisplay(b).unitPrice),
+          (a.unitPriceNum ?? parsePrice(a.unit_price)) -
+          (b.unitPriceNum ?? parsePrice(b.unit_price)),
       );
     } else if (sort === 'price_desc') {
       list = [...list].sort(
         (a, b) =>
-          (b.unitPriceNum ?? getNumberDisplay(b).unitPrice) -
-          (a.unitPriceNum ?? getNumberDisplay(a).unitPrice),
+          (b.unitPriceNum ?? parsePrice(b.unit_price)) -
+          (a.unitPriceNum ?? parsePrice(a.unit_price)),
       );
     }
     return list;

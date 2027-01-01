@@ -29,18 +29,63 @@ export function sellerTier(n: Pick<VipNumber, 'seller_type'>): SellerTier {
 }
 
 /** A real discount exists only when compare_at_price > unit_price. */
-export function hasDiscount(n: Pick<VipNumber, 'compare_at_price' | 'unit_price'>): boolean {
-  return parsePrice(n.compare_at_price) > parsePrice(n.unit_price);
+export function hasDiscount(
+  n: Pick<VipNumber, 'compare_at_price' | 'unit_price' | 'unitPriceNum'>,
+): boolean {
+  if (!n.compare_at_price) return false;
+  const unit = typeof n.unitPriceNum === 'number' ? n.unitPriceNum : parsePrice(n.unit_price);
+  return parsePrice(n.compare_at_price) > unit;
 }
 
 /** Discount percentage off the base unit price (0 when no real discount). */
 export function discountPercent(
-  n: Pick<VipNumber, 'compare_at_price' | 'unit_price'>,
+  n: Pick<VipNumber, 'compare_at_price' | 'unit_price' | 'unitPriceNum'>,
 ): number {
   const compare = parsePrice(n.compare_at_price);
-  const unit = parsePrice(n.unit_price);
+  const unit = typeof n.unitPriceNum === 'number' ? n.unitPriceNum : parsePrice(n.unit_price);
   if (compare <= unit) return 0;
   return Math.round(((compare - unit) / compare) * 100);
+}
+
+/**
+ * Lightweight zero-allocation check matching `patternTags(n).length > 0`.
+ * Used by FlashList getItemType so off-screen items skip regex/Set/array allocation.
+ */
+function hasCleanTagToken(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  const len = raw.length;
+  let i = 0;
+  while (i < len) {
+    // Skip |##| delimiter sequences
+    if (
+      raw.charCodeAt(i) === 124 && // '|'
+      i + 3 < len &&
+      raw.charCodeAt(i + 1) === 35 && // '#'
+      raw.charCodeAt(i + 2) === 35 && // '#'
+      raw.charCodeAt(i + 3) === 124 // '|'
+    ) {
+      i += 4;
+      continue;
+    }
+    const ch = raw.charCodeAt(i);
+    // Non-whitespace and not '*' (42)
+    if (ch !== 42 && ch > 32 && ch !== 160) {
+      return true;
+    }
+    i += 1;
+  }
+  return false;
+}
+
+export function hasPatternTags(
+  n: Pick<VipNumber, 'category' | 'sub_category' | 'speciality'>,
+): boolean {
+  const cat = n.category?.trim();
+  const sub = n.sub_category?.trim();
+  if (cat || sub) {
+    return hasCleanTagToken(cat) || hasCleanTagToken(sub);
+  }
+  return hasCleanTagToken(n.speciality);
 }
 
 /**
@@ -83,8 +128,9 @@ const displayCache = new WeakMap<VipNumber, NumberDisplayModel>();
 
 /**
  * Compute and WeakMap-cache all derived display fields for a catalog number.
- * Recycled FlashList cells and detail screens read ready-to-render strings
- * and numeric prices in O(1) without repeating regex or Intl work.
+ * Secondary currency strings (`formattedUnitPrice`, `formattedGstAmount`,
+ * `formattedCompareAtPrice`) are computed lazily on first read and memoized
+ * on the cached model so visible cards skip unused Intl.NumberFormat work.
  */
 export function getNumberDisplay(item: VipNumber): NumberDisplayModel {
   const cached = displayCache.get(item);
@@ -102,6 +148,10 @@ export function getNumberDisplay(item: VipNumber): NumberDisplayModel {
     : 0;
   const tier = sellerTier(item);
 
+  let lazyUnitPrice: string | undefined;
+  let lazyGstAmount: string | undefined;
+  let lazyCompareAtPrice: string | undefined;
+
   const model: NumberDisplayModel = {
     title: item.productname?.trim() || item.number,
     unitPrice,
@@ -109,9 +159,18 @@ export function getNumberDisplay(item: VipNumber): NumberDisplayModel {
     gstAmount,
     compareAtPrice,
     formattedGstPrice: formatINR(gstPrice),
-    formattedUnitPrice: formatINR(unitPrice),
-    formattedGstAmount: formatINR(gstAmount),
-    formattedCompareAtPrice: formatINR(compareAtPrice),
+    get formattedUnitPrice() {
+      if (lazyUnitPrice === undefined) lazyUnitPrice = formatINR(unitPrice);
+      return lazyUnitPrice;
+    },
+    get formattedGstAmount() {
+      if (lazyGstAmount === undefined) lazyGstAmount = formatINR(gstAmount);
+      return lazyGstAmount;
+    },
+    get formattedCompareAtPrice() {
+      if (lazyCompareAtPrice === undefined) lazyCompareAtPrice = formatINR(compareAtPrice);
+      return lazyCompareAtPrice;
+    },
     showDiscount,
     discountPercent: discountPct,
     tier,

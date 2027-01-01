@@ -699,6 +699,45 @@ test('APP-3 [44c9dfd8 & 79aead33]: app.json allows rotation and screens use Text
   }
 });
 
+test('R7-11 [lazy-display & hasPatternTags]: zero-alloc tag check & lazy getter parity on getNumberDisplay', () => {
+  clearCompiledCache();
+  const format = loadCompiled('lib/api/format.js');
+
+  const withTag = makeVipNumber({ productid: 501, category: 'Mirror', sub_category: '', speciality: '' });
+  const emptyTag = makeVipNumber({ productid: 502, category: '', sub_category: '  |##| ** ** ', speciality: '' });
+  const rawOnly = makeVipNumber({ productid: 503, category: '', sub_category: '', speciality: '**Lucky 786**' });
+
+  assert.equal(format.hasPatternTags(withTag), true);
+  assert.equal(format.hasPatternTags(emptyTag), false);
+  assert.equal(format.hasPatternTags(rawOnly), true);
+
+  for (const item of [withTag, emptyTag, rawOnly]) {
+    assert.equal(format.hasPatternTags(item), format.patternTags(item).length > 0);
+  }
+
+  // Verify lazy getters exist on getNumberDisplay and cache on read
+  const fresh = makeVipNumber({
+    productid: 504,
+    unit_price: '18,500.00',
+    gst_price: '3,330.00',
+    compare_at_price: '25,000.00',
+    unitPriceNum: 18500,
+  });
+  const display = format.getNumberDisplay(fresh);
+  for (const prop of ['formattedUnitPrice', 'formattedGstAmount', 'formattedCompareAtPrice']) {
+    const desc = Object.getOwnPropertyDescriptor(display, prop);
+    assert.equal(typeof desc?.get, 'function', `${prop} should be a lazy getter`);
+  }
+  assert.equal(display.formattedUnitPrice, format.formatINR(18500));
+  assert.equal(display.formattedGstAmount, format.formatINR(3330));
+  assert.equal(display.formattedCompareAtPrice, format.formatINR(25000));
+
+  // Verify search.tsx uses hasPatternTags instead of getNumberDisplay in getItemType/items memo
+  const searchSrc = fs.readFileSync(path.join(ROOT, 'app/(tabs)/search.tsx'), 'utf8');
+  assert.equal(/\bgetNumberDisplay\b/.test(searchSrc), false);
+  assert.equal(/\bhasPatternTags\b/.test(searchSrc), true);
+});
+
 test.after(() => {
   fs.rmSync(OUT_DIR, { recursive: true, force: true });
 });
